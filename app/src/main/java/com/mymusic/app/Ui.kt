@@ -1,7 +1,10 @@
 package com.mymusic.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
@@ -60,6 +64,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -77,6 +82,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -113,7 +120,7 @@ fun MyMusicTheme(content: @Composable () -> Unit) {
             onBackground = Color.White,
             onSurface = Color.White
         ),
-        content = content
+        content = { Surface(color = Color.Transparent, contentColor = Color.White, content = content) }
     )
 }
 
@@ -149,10 +156,22 @@ fun MyMusicApp(vm: MusicVM = viewModel()) {
     LaunchedEffect(Unit) { askPermissions() }
     LaunchedEffect(granted) { if (granted) vm.loadSongs() }
 
+    var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(ctx)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            overlayOk = Settings.canDrawOverlays(ctx)
+            delay(1000)
+        }
+    }
+
     var tab by remember { mutableIntStateOf(0) }
     var openPlaylist by remember { mutableStateOf<String?>(null) }
     var addingSong by remember { mutableStateOf<Song?>(null) }
     var showNew by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(searching) { if (searching) runCatching { focus.requestFocus() } }
 
     Box(
         Modifier
@@ -169,9 +188,48 @@ fun MyMusicApp(vm: MusicVM = viewModel()) {
                     style = TextStyle(brush = neonBrush, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold),
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = {
+                    tab = 0
+                    searching = !searching
+                    if (!searching) query = ""
+                }) {
+                    Icon(if (searching) Icons.Rounded.Close else Icons.Rounded.Search, "Search", tint = Neon.Cyan)
+                }
                 IconButton(onClick = { if (granted) vm.loadSongs() else askPermissions() }) {
                     Icon(Icons.Rounded.Refresh, "Rescan", tint = Neon.Cyan)
                 }
+            }
+
+            if (searching) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text("Search songs or artists") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .focusRequester(focus)
+                )
+            }
+
+            if (!overlayOk) {
+                Text(
+                    "Tap here and allow \"Display over other apps\" so the neon toast also shows outside My Music",
+                    color = Neon.Magenta,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .background(Neon.Card, RoundedCornerShape(10.dp))
+                        .border(1.dp, Neon.Magenta, RoundedCornerShape(10.dp))
+                        .clickable {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.packageName))
+                            )
+                        }
+                        .padding(12.dp)
+                )
             }
 
             TabRow(selectedTabIndex = tab, containerColor = Color.Transparent, contentColor = Neon.Cyan) {
@@ -191,7 +249,7 @@ fun MyMusicApp(vm: MusicVM = viewModel()) {
                         Button(onClick = { askPermissions() }) { Text("Allow access") }
                     }
                 } else if (tab == 0) {
-                    SongsTab(vm, onAdd = { addingSong = it })
+                    SongsTab(vm, query, onAdd = { addingSong = it })
                 } else {
                     PlaylistsTab(vm, openPlaylist, { openPlaylist = it }, onNew = { showNew = true })
                 }
@@ -297,7 +355,10 @@ fun PlayShuffleButtons(onPlay: () -> Unit, onShuffle: () -> Unit) {
 }
 
 @Composable
-fun SongsTab(vm: MusicVM, onAdd: (Song) -> Unit) {
+fun SongsTab(vm: MusicVM, query: String, onAdd: (Song) -> Unit) {
+    val list = if (query.isBlank()) vm.songs else vm.songs.filter {
+        it.title.contains(query, ignoreCase = true) || it.artist.contains(query, ignoreCase = true)
+    }
     if (vm.scanned && vm.songs.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
             Text("No MP3 files found in your Downloads folder.\nDrop some in and tap refresh.", color = Neon.Dim)
@@ -307,13 +368,16 @@ fun SongsTab(vm: MusicVM, onAdd: (Song) -> Unit) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             PlayShuffleButtons(
-                onPlay = { vm.playSongs(vm.songs, 0) },
-                onShuffle = { vm.playSongs(vm.songs, Random.nextInt(maxOf(vm.songs.size, 1)), true) }
+                onPlay = { vm.playSongs(list, 0) },
+                onShuffle = { vm.playSongs(list, Random.nextInt(maxOf(list.size, 1)), true) }
             )
         }
-        items(vm.songs, key = { it.id }) { song ->
+        if (list.isEmpty()) {
+            item { Text("No matches", color = Neon.Dim, modifier = Modifier.padding(20.dp)) }
+        }
+        items(list, key = { it.id }) { song ->
             SongRow(song, vm.currentId == song.id, onClick = {
-                vm.playSongs(vm.songs, vm.songs.indexOf(song))
+                vm.playSongs(list, list.indexOf(song))
             }) {
                 IconButton(onClick = { onAdd(song) }) { Icon(Icons.Rounded.PlaylistAdd, "Add to playlist", tint = Neon.Dim) }
             }
@@ -346,7 +410,7 @@ fun PlaylistsTab(vm: MusicVM, open: String?, setOpen: (String?) -> Unit, onNew: 
                         Icon(Icons.Rounded.MusicNote, null, tint = Neon.Magenta)
                         Spacer(Modifier.width(14.dp))
                         Column {
-                            Text(p.name, fontWeight = FontWeight.SemiBold)
+                            Text(p.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
                             Text("${p.ids.size} songs", color = Neon.Dim, fontSize = 12.sp)
                         }
                     }
@@ -358,7 +422,7 @@ fun PlaylistsTab(vm: MusicVM, open: String?, setOpen: (String?) -> Unit, onNew: 
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { setOpen(null) }) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Neon.Cyan) }
-                Text(pl.name, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(pl.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(onClick = { vm.deletePlaylist(pl.name); setOpen(null) }) { Icon(Icons.Rounded.Delete, "Delete playlist", tint = Neon.Magenta) }
             }
             if (items.isEmpty()) {
@@ -412,7 +476,7 @@ fun NowPlayingBar(vm: MusicVM) {
             .border(1.dp, Brush.horizontalGradient(listOf(Neon.Cyan, Neon.Magenta)), RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
             .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
-        Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(song.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(song.artist, color = Neon.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Slider(
             value = (if (dragging) dragValue else pos.toFloat()).coerceIn(0f, max),

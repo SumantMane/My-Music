@@ -11,8 +11,20 @@ android {
         applicationId = "com.mymusic.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "1.2"
+    }
+    signingConfigs {
+        create("mymusic") {
+            storeFile = file("mymusic.p12")
+            storeType = "pkcs12"
+            storePassword = "mymusic123"
+            keyAlias = "mymusic"
+            keyPassword = "mymusic123"
+        }
+    }
+    buildTypes {
+        getByName("debug") { signingConfig = signingConfigs.getByName("mymusic") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
